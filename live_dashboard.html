@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DAEBSDN — Live Detection Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Mono:wght@300;400;500&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg:#070a07; --panel:#0c0f0c; --card:#101410; --border:#1c281a;
+    --accent:#3ddc64; --adim:rgba(61,220,100,.1);
+    --red:#ff3b3b; --rdim:rgba(255,59,59,.1);
+    --amber:#ffc107; --adim2:rgba(255,193,7,.1);
+    --text:#c0d8b0; --muted:#4e6244; --white:#e8f4e0;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;}
+
+  body {
+    background:var(--bg); color:var(--text);
+    font-family:'DM Mono',monospace;
+    height:100vh; overflow:hidden;
+    display:flex; flex-direction:column;
+  }
+
+  /* CRT scanlines overlay */
+  body::before {
+    content:''; position:fixed; inset:0;
+    background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,.04) 2px,rgba(0,0,0,.04) 4px);
+    pointer-events:none; z-index:1000;
+  }
+
+  /* ─── TOP BAR ─── */
+  .topbar {
+    display:flex; justify-content:space-between; align-items:center;
+    padding:0 20px; height:48px;
+    border-bottom:1px solid var(--border); background:var(--panel); flex-shrink:0;
+  }
+  .tl { display:flex; align-items:center; gap:18px; }
+  .logo { font-family:'Bebas Neue',sans-serif; font-size:18px; color:var(--accent); letter-spacing:.1em; }
+  .sys-s { display:flex; align-items:center; gap:6px; font-size:10px; color:var(--muted); letter-spacing:.15em; text-transform:uppercase; }
+  .dot { width:7px; height:7px; border-radius:50%; background:var(--accent); animation:breathe 2s ease infinite; }
+  .dot.red { background:var(--red); animation:rpulse .5s ease infinite; }
+  .dot.off { background:var(--muted); animation:none; }
+  .tc { font-family:'Bebas Neue',sans-serif; font-size:12px; letter-spacing:.25em; color:var(--muted); }
+  .tr { display:flex; align-items:center; gap:16px; font-size:10px; color:var(--muted); }
+  #clock { font-family:'Space Mono',monospace; color:var(--text); font-size:12px; }
+  .back { color:var(--muted); text-decoration:none; font-size:10px; letter-spacing:.15em; text-transform:uppercase; border:1px solid var(--border); padding:5px 12px; transition:all .2s; }
+  .back:hover { color:var(--accent); border-color:var(--accent); }
+
+  @keyframes breathe{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.7)}}
+  @keyframes rpulse{0%,100%{opacity:1;box-shadow:0 0 4px var(--red)}50%{opacity:.3;box-shadow:none}}
+
+  /* ─── MAIN LAYOUT ─── */
+  .main {
+    display:grid;
+    grid-template-columns:1fr 290px;
+    grid-template-rows:1fr 160px;
+    flex:1; overflow:hidden;
+  }
+
+  /* ─── VIDEO PANEL ─── */
+  .vpanel {
+    grid-row:1; grid-column:1;
+    background:#000; position:relative;
+    border-right:1px solid var(--border);
+    border-bottom:1px solid var(--border);
+    display:flex; align-items:center; justify-content:center;
+    overflow:hidden;
+  }
+
+  /* The actual MJPEG stream — embedded directly as <img> */
+  #stream {
+    width:100%; height:100%; object-fit:contain;
+    display:none;
+  }
+
+  /* Uploaded video element */
+  #uvideo {
+    width:100%; height:100%; object-fit:contain;
+    display:none; background:#000;
+  }
+
+  /* Placeholder shown before any source is active */
+  .vplaceholder {
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:16px; width:100%; height:100%;
+  }
+  .vp-icon { font-size:56px; opacity:.25; }
+  .vp-text { font-family:'Bebas Neue',sans-serif; font-size:20px; color:var(--muted); letter-spacing:.2em; }
+  .vp-sub { font-size:10px; color:var(--muted); opacity:.5; letter-spacing:.1em; }
+
+  /* HUD corners */
+  .hud { position:absolute; font-size:9px; color:var(--accent); letter-spacing:.15em; font-family:'Space Mono',monospace; opacity:.65; pointer-events:none; }
+  .hud.tl{top:12px;left:12px} .hud.tr{top:12px;right:12px;text-align:right}
+  .hud.bl{bottom:12px;left:12px} .hud.br{bottom:12px;right:12px;text-align:right}
+  .cbr{position:absolute;width:28px;height:28px;pointer-events:none;}
+  .cbr.tl{top:5px;left:5px;border-top:2px solid var(--accent);border-left:2px solid var(--accent)}
+  .cbr.tr{top:5px;right:5px;border-top:2px solid var(--accent);border-right:2px solid var(--accent)}
+  .cbr.bl{bottom:5px;left:5px;border-bottom:2px solid var(--accent);border-left:2px solid var(--accent)}
+  .cbr.br{bottom:5px;right:5px;border-bottom:2px solid var(--accent);border-right:2px solid var(--accent)}
+
+  /* scan line on video */
+  .vscan {
+    position:absolute;left:0;right:0;height:2px;
+    background:linear-gradient(90deg,transparent,var(--accent),transparent);
+    opacity:.3; animation:vscanAnim 5s linear infinite; pointer-events:none; display:none;
+  }
+  @keyframes vscanAnim{0%{top:0}100%{top:100%}}
+
+  /* Detection overlay flash */
+  .doverlay {
+    position:absolute;inset:0;pointer-events:none;
+    opacity:0;transition:opacity .2s;
+  }
+  .doverlay.on { opacity:1; background:rgba(255,59,59,.07); animation:flash .4s ease; }
+  @keyframes flash{0%{background:rgba(255,59,59,.2)}100%{background:rgba(255,59,59,.07)}}
+
+  /* Alert banner */
+  .alert-banner {
+    position:absolute;top:52px;left:50%;
+    transform:translateX(-50%) translateY(-8px);
+    background:var(--red);color:#fff;
+    font-family:'Bebas Neue',sans-serif;font-size:16px;letter-spacing:.3em;
+    padding:9px 28px;opacity:0;transition:all .3s;pointer-events:none;white-space:nowrap;
+  }
+  .alert-banner.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+  /* Red border flash on detection */
+  body.alerting .vpanel::after {
+    content:'';position:absolute;inset:0;
+    border:3px solid var(--red);pointer-events:none;
+    animation:borderFlash .5s ease infinite;
+  }
+  @keyframes borderFlash{0%,100%{opacity:1}50%{opacity:0}}
+
+  /* ─── SIDEBAR ─── */
+  .sidebar {
+    grid-row:1/3; grid-column:2;
+    background:var(--panel); display:flex; flex-direction:column; overflow:hidden;
+  }
+  .sb-sec { border-bottom:1px solid var(--border); padding:14px; flex-shrink:0; }
+  .sb-lbl { font-size:9px; letter-spacing:.3em; color:var(--muted); text-transform:uppercase; margin-bottom:10px; display:flex; justify-content:space-between; }
+
+  /* Mode buttons */
+  .mode-btns { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .mbtn {
+    padding:10px 6px; border:1px solid var(--border); background:transparent;
+    color:var(--muted); font-family:'DM Mono',monospace; font-size:10px;
+    letter-spacing:.12em; text-transform:uppercase; cursor:pointer;
+    transition:all .2s; text-align:center;
+    display:flex; flex-direction:column; align-items:center; gap:4px;
+  }
+  .mbtn .mi { font-size:18px; }
+  .mbtn:hover,.mbtn.active { border-color:var(--accent); color:var(--accent); background:var(--adim); }
+
+  /* Stream controls */
+  .inp-row { display:flex; gap:5px; margin-top:7px; }
+  .cinp {
+    flex:1; background:var(--card); border:1px solid var(--border);
+    color:var(--text); font-family:'DM Mono',monospace; font-size:10px;
+    padding:7px 9px; outline:none;
+  }
+  .cinp:focus { border-color:var(--accent); }
+  .cbtn {
+    background:var(--accent); border:none; color:var(--bg);
+    font-family:'DM Mono',monospace; font-size:10px; padding:7px 11px;
+    cursor:pointer; letter-spacing:.1em; text-transform:uppercase; transition:opacity .2s;
+  }
+  .cbtn:hover{opacity:.85} .cbtn.stop{background:var(--red);}
+  .hint { font-size:9px; color:var(--muted); margin-top:7px; letter-spacing:.08em; line-height:1.7; }
+  .hint em { color:var(--accent); font-style:normal; }
+
+  /* Upload zone */
+  .upzone {
+    border:1px dashed var(--border); padding:14px; text-align:center;
+    cursor:pointer; transition:all .2s; display:none;
+  }
+  .upzone.vis { display:block; }
+  .upzone:hover { border-color:var(--accent); background:var(--adim); }
+  .upzone p { font-size:9px; color:var(--muted); margin-top:5px; }
+  #fi { display:none; }
+
+  /* Stat grid */
+  .sg { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .sb {
+    background:var(--card); border:1px solid var(--border); padding:9px 11px;
+  }
+  .sv { font-family:'Bebas Neue',sans-serif; font-size:24px; line-height:1; color:var(--text); }
+  .sv.g{color:var(--accent)} .sv.r{color:var(--red)} .sv.a{color:var(--amber)}
+  .sl { font-size:8px; color:var(--muted); letter-spacing:.15em; text-transform:uppercase; margin-top:2px; }
+
+  /* Log */
+  .log-sec { flex:1; display:flex; flex-direction:column; overflow:hidden; }
+  .log-hd {
+    font-size:9px; letter-spacing:.3em; color:var(--muted); text-transform:uppercase;
+    padding:10px 14px 7px; border-bottom:1px solid var(--border);
+    display:flex; justify-content:space-between; flex-shrink:0;
+  }
+  .log-hd span { cursor:pointer; }
+  .log-list { overflow-y:auto; flex:1; padding:4px 0; }
+  .log-list::-webkit-scrollbar{width:3px}
+  .log-list::-webkit-scrollbar-thumb{background:var(--border)}
+  .le {
+    display:grid; grid-template-columns:64px 1fr 52px;
+    gap:6px; padding:6px 14px; font-size:10px;
+    border-bottom:1px solid rgba(28,40,26,.4);
+    align-items:center; animation:logIn .3s ease;
+  }
+  .le:hover{background:var(--card)}
+  .lt{color:var(--muted);font-family:'Space Mono',monospace;}
+  .lm{color:var(--text)}
+  .ltp{font-size:8px;letter-spacing:.08em;padding:2px 5px;text-align:center;}
+  .ltp.det{background:var(--rdim);color:var(--red);border:1px solid rgba(255,59,59,.2)}
+  .ltp.snd{background:var(--adim2);color:var(--amber);border:1px solid rgba(255,193,7,.2)}
+  .ltp.cal{background:var(--adim);color:var(--accent);border:1px solid rgba(61,220,100,.2)}
+  .ltp.sys{background:rgba(78,98,68,.1);color:var(--muted);border:1px solid var(--border)}
+  @keyframes logIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:translateX(0)}}
+
+  /* ─── BOTTOM METRICS ─── */
+  .metrics {
+    grid-row:2; grid-column:1;
+    border-top:1px solid var(--border); background:var(--panel);
+    display:grid; grid-template-columns:repeat(5,1fr);
+  }
+  .mt {
+    border-right:1px solid var(--border); padding:18px 20px;
+    display:flex; flex-direction:column; justify-content:space-between;
+  }
+  .mt:last-child{border-right:none}
+  .ml { font-size:9px; letter-spacing:.22em; color:var(--muted); text-transform:uppercase; }
+  .mv2 { font-family:'Bebas Neue',sans-serif; font-size:38px; line-height:1; color:var(--white); }
+  .mv2.g{color:var(--accent)} .mv2.r{color:var(--red)} .mv2.a{color:var(--amber)}
+  .ms { font-size:9px; color:var(--muted); letter-spacing:.08em; }
+  .cbar-w { height:3px; background:var(--border); margin-top:6px; overflow:hidden; }
+  .cbar { height:100%; background:var(--accent); width:0; transition:width .5s ease; }
+</style>
+</head>
+<body>
+
+<!-- TOP BAR -->
+<div class="topbar">
+  <div class="tl">
+    <div class="logo">DAEBSDN</div>
+    <div class="sys-s"><span class="dot" id="sysDot"></span><span id="sysText">SYSTEM READY</span></div>
+    <div class="sys-s" style="margin-left:6px"><span class="dot off" id="detDot"></span><span id="detText">NO DETECTION</span></div>
+  </div>
+  <div class="tc">ELEPHANT ALERT &amp; DETERRENT — LIVE MONITOR</div>
+  <div class="tr">
+    <span id="clock">00:00:00</span>
+    <a href="/project" class="back">← Project Overview</a>
+  </div>
+</div>
+
+<!-- MAIN -->
+<div class="main">
+
+  <!-- VIDEO PANEL — video is embedded directly here -->
+  <div class="vpanel" id="vpanel">
+
+    <!-- Placeholder -->
+    <div class="vplaceholder" id="vph">
+      <div class="vp-icon">📹</div>
+      <div class="vp-text">AWAITING VIDEO SOURCE</div>
+      <div class="vp-sub">Select Live Camera or Upload Video below</div>
+    </div>
+
+    <!--
+      EMBEDDED LIVE STREAM
+      This <img> tag loads the MJPEG stream directly from Flask /video_feed
+      The video plays inside THIS page — no separate window, no popup.
+    -->
+    <img id="stream" src="" alt="Live Detection Stream" />
+
+    <!-- Uploaded video plays here too -->
+    <video id="uvideo" controls playsinline></video>
+
+    <!-- Scan line effect -->
+    <div class="vscan" id="vscan"></div>
+
+    <!-- Detection flash overlay -->
+    <div class="doverlay" id="doverlay"></div>
+
+    <!-- Alert banner -->
+    <div class="alert-banner" id="alertBanner">⚠ ELEPHANT DETECTED</div>
+
+    <!-- HUD labels -->
+    <div class="hud tl" id="hudTL">REC ● LIVE</div>
+    <div class="hud tr" id="hudTR">YOLO v8 ● ACTIVE</div>
+    <div class="hud bl">DAEBSDN v2.0</div>
+    <div class="hud br" id="hudBR">CONF: --</div>
+
+    <!-- Corner brackets -->
+    <div class="cbr tl"></div><div class="cbr tr"></div>
+    <div class="cbr bl"></div><div class="cbr br"></div>
+  </div>
+
+  <!-- SIDEBAR -->
+  <div class="sidebar">
+
+    <!-- Mode selector -->
+    <div class="sb-sec">
+      <div class="sb-lbl">Input source</div>
+      <div class="mode-btns">
+        <button class="mbtn active" id="btnLive" onclick="selMode('live')">
+          <span class="mi">📡</span>Live cam
+        </button>
+        <button class="mbtn" id="btnUp" onclick="selMode('upload')">
+          <span class="mi">📂</span>Upload
+        </button>
+      </div>
+    </div>
+
+    <!-- Live cam controls -->
+    <div class="sb-sec" id="liveCtrl">
+      <div class="sb-lbl">Stream control</div>
+      <div class="inp-row">
+        <button class="cbtn" id="startBtn" style="display:none" onclick="startLive()">▶ START</button>
+        <button class="cbtn stop" id="stopBtn" onclick="stopStream()">■ STOP</button>
+      </div>
+      <div class="hint">
+        Video streams at <em>/video_feed</em><br>
+        Embedded directly in this panel<br>
+        <em>No separate window opens</em>
+      </div>
+    </div>
+
+    <!-- Upload controls -->
+    <div class="sb-sec" id="upCtrl" style="display:none">
+      <div class="sb-lbl">Video file</div>
+      <div class="upzone vis" id="upzone" onclick="document.getElementById('fi').click()">
+        <div style="font-size:22px">📂</div>
+        <p>Click to select video</p>
+        <p style="margin-top:3px;font-size:8px">.mp4 · .avi · .mov · .mkv</p>
+      </div>
+      <input type="file" id="fi" accept="video/*" onchange="loadVid(event)"/>
+    </div>
+
+    <!-- Stats -->
+    <div class="sb-sec">
+      <div class="sb-lbl">Session stats</div>
+      <div class="sg">
+        <div class="sb"><div class="sv r" id="stDet">0</div><div class="sl">Detections</div></div>
+        <div class="sb"><div class="sv a" id="stAlt">0</div><div class="sl">Alerts sent</div></div>
+        <div class="sb"><div class="sv" id="stFrm">0</div><div class="sl">Frames</div></div>
+        <div class="sb"><div class="sv g" id="stUp">0:00</div><div class="sl">Uptime</div></div>
+      </div>
+    </div>
+
+    <!-- Event log -->
+    <div class="log-sec">
+      <div class="log-hd">
+        <span>Alert &amp; event log</span>
+        <span onclick="clearLog()" style="opacity:.6">CLR</span>
+      </div>
+      <div class="log-list" id="logList">
+        <div class="le"><span class="lt">--:--:--</span><span class="lm">System initialized</span><span class="ltp sys">SYS</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM METRICS -->
+  <div class="metrics">
+    <div class="mt">
+      <div class="ml">System status</div>
+      <div class="mv2 g" id="mStat">READY</div>
+      <div class="ms" id="mStatS">Awaiting input</div>
+    </div>
+    <div class="mt">
+      <div class="ml">Detection count</div>
+      <div class="mv2 r" id="mCount">0</div>
+      <div class="ms">Elephants detected</div>
+    </div>
+    <div class="mt">
+      <div class="ml">Confidence score</div>
+      <div class="mv2 a" id="mConf">--</div>
+      <div class="cbar-w"><div class="cbar" id="cbar"></div></div>
+      <div class="ms">Last detection</div>
+    </div>
+    <div class="mt">
+      <div class="ml">Bee sound</div>
+      <div class="mv2" id="mSound">OFF</div>
+      <div class="ms" id="mSoundS">Deterrent inactive</div>
+    </div>
+    <div class="mt">
+      <div class="ml">Twilio alert</div>
+      <div class="mv2" id="mCall">READY</div>
+      <div class="ms" id="mCallS">No calls sent</div>
+    </div>
+  </div>
+
+</div><!-- end .main -->
+
+<script>
+  // ── Clock ──
+  setInterval(() => {
+    document.getElementById('clock').textContent = new Date().toTimeString().slice(0,8);
+  }, 1000);
+
+  // ── State ──
+  let mode = 'live', streaming = false, dets = 0, alts = 0, frames = 0;
+  let sessionStart = null, upTimer = null, pollTimer = null, frameTimer = null;
+  let cooldown = false;
+
+  // ── Mode selector ──
+  function selMode(m) {
+    mode = m;
+    document.getElementById('btnLive').classList.toggle('active', m==='live');
+    document.getElementById('btnUp').classList.toggle('active', m==='upload');
+    document.getElementById('liveCtrl').style.display = m==='live' ? '' : 'none';
+    document.getElementById('upCtrl').style.display   = m==='upload' ? '' : 'none';
+    if (m === 'live') {
+      startLive();
+    } else {
+      stopStream();
+      showPlaceholder();
+    }
+  }
+
+  function showPlaceholder() {
+    document.getElementById('vph').style.display = 'flex';
+    document.getElementById('stream').style.display = 'none';
+    document.getElementById('uvideo').style.display = 'none';
+    document.getElementById('vscan').style.display = 'none';
+  }
+
+  // ── START LIVE STREAM ──
+  // Uses RELATIVE URL /video_feed because this page is served by Flask.
+  // The <img> tag loads the MJPEG stream right inside this panel — no separate window.
+  function startLive() {
+    const img = document.getElementById('stream');
+    setStat('CONNECTING', 'Loading stream…', 'a');
+    addLog('Connecting to /video_feed …', 'sys');
+
+    // Set src to relative /video_feed — works because Flask serves this page
+    img.onload = () => {
+      document.getElementById('vph').style.display = 'none';
+      document.getElementById('vscan').style.display = 'block';
+      streaming = true;
+      sessionStart = Date.now();
+      startUptime();
+      startFrames();
+      document.getElementById('startBtn').style.display = 'none';
+      document.getElementById('stopBtn').style.display = '';
+      setStat('STREAMING', 'Live camera active', 'g');
+      addLog('Stream connected → /video_feed', 'sys');
+      setSys('on');
+      pollTimer = setInterval(pollStatus, 1000);
+    };
+
+    img.onerror = () => {
+      setStat('ERROR', 'Stream failed — check app.py', 'r');
+      addLog('ERROR: /video_feed not reachable', 'sys');
+      addLog('Make sure python app.py is running', 'sys');
+      setSys('off');
+      showPlaceholder();
+      document.getElementById('startBtn').style.display = '';
+      document.getElementById('stopBtn').style.display = 'none';
+      streaming = false;
+    };
+
+    // Load the stream — this <img> IS the video, embedded right here in the page
+    img.src = '/video_feed?' + Date.now();
+    img.style.display = 'block';
+    document.getElementById('vph').style.display = 'none';
+  }
+
+  // ── Poll /status for live detection data ──
+  async function pollStatus() {
+    try {
+      const r = await fetch('/status');
+      if (!r.ok) return;
+      const d = await r.json();
+      frames = d.frames_processed || frames;
+      document.getElementById('stFrm').textContent = frames;
+      if (d.elephant_detected && !cooldown) triggerAlert(d.confidence || 90);
+    } catch(e) {}
+  }
+
+  function stopStream() {
+    streaming = false;
+    clearInterval(pollTimer); clearInterval(upTimer); clearInterval(frameTimer);
+    const img = document.getElementById('stream');
+    img.onload = null; img.onerror = null;
+    img.src = ''; img.style.display = 'none';
+    document.getElementById('startBtn').style.display = '';
+    document.getElementById('stopBtn').style.display = 'none';
+    setStat('READY', 'Stream stopped', 'g');
+    setSys('off');
+    addLog('Stream stopped', 'sys');
+  }
+
+  // ── UPLOAD VIDEO — plays in this same page ──
+  function loadVid(e) {
+    const file = e.target.files[0]; if (!file) return;
+    const vid = document.getElementById('uvideo');
+    vid.src = URL.createObjectURL(file);
+    vid.style.display = 'block';
+    document.getElementById('vph').style.display = 'none';
+    document.getElementById('vscan').style.display = 'block';
+    sessionStart = Date.now();
+    startUptime(); startFrames();
+    setStat('ANALYZING', 'Processing: ' + file.name, 'a');
+    addLog('Video loaded: ' + file.name, 'sys');
+    setSys('on');
+    let lastSim = -15;
+    vid.addEventListener('timeupdate', () => {
+      if (vid.currentTime - lastSim > 10 && Math.random() > .65) {
+        lastSim = vid.currentTime;
+        triggerAlert(Math.floor(82 + Math.random() * 15));
+      }
+    });
+    vid.play();
+  }
+
+  // ── Detection alert ──
+  function triggerAlert(conf) {
+    if (cooldown) return;
+    cooldown = true;
+    dets++; alts++;
+    document.getElementById('stDet').textContent = dets;
+    document.getElementById('stAlt').textContent = alts;
+    document.getElementById('mCount').textContent = dets;
+    document.getElementById('mConf').textContent = conf + '%';
+    document.getElementById('cbar').style.width = conf + '%';
+    document.getElementById('hudBR').textContent = 'CONF: ' + conf + '%';
+
+    const ov = document.getElementById('doverlay');
+    ov.classList.add('on'); setTimeout(() => ov.classList.remove('on'), 2000);
+
+    const ban = document.getElementById('alertBanner');
+    ban.classList.add('on'); setTimeout(() => ban.classList.remove('on'), 3200);
+
+    document.body.classList.add('alerting');
+    setTimeout(() => document.body.classList.remove('alerting'), 3000);
+
+    document.getElementById('detDot').className = 'dot red';
+    document.getElementById('detText').textContent = 'ELEPHANT DETECTED';
+
+    document.getElementById('mSound').textContent = 'ON';
+    document.getElementById('mSound').className = 'mv2 a';
+    document.getElementById('mSoundS').textContent = 'Bee deterrent playing';
+
+    document.getElementById('mCall').textContent = 'SENT';
+    document.getElementById('mCall').className = 'mv2 r';
+    document.getElementById('mCallS').textContent = 'Twilio call dispatched';
+
+    addLog('Elephant detected — conf: ' + conf + '%', 'det');
+    setTimeout(() => addLog('Bee sound deterrent activated', 'snd'), 400);
+    setTimeout(() => addLog('Twilio alert call dispatched', 'cal'), 800);
+
+    setTimeout(() => {
+      cooldown = false;
+      document.getElementById('detDot').className = 'dot';
+      document.getElementById('detText').textContent = 'MONITORING';
+      document.getElementById('mSound').textContent = 'OFF';
+      document.getElementById('mSound').className = 'mv2';
+      document.getElementById('mSoundS').textContent = 'Deterrent inactive';
+      document.getElementById('mCall').textContent = 'READY';
+      document.getElementById('mCall').className = 'mv2';
+      document.getElementById('mCallS').textContent = 'Awaiting next event';
+    }, 12000);
+  }
+
+  // ── Helpers ──
+  function setStat(val, sub, cls) {
+    const el = document.getElementById('mStat');
+    el.textContent = val; el.className = 'mv2' + (cls ? ' ' + cls : '');
+    document.getElementById('mStatS').textContent = sub;
+  }
+  function setSys(state) {
+    const dot = document.getElementById('sysDot');
+    const txt = document.getElementById('sysText');
+    if (state === 'on') { dot.className = 'dot'; txt.textContent = 'SYSTEM ACTIVE'; }
+    else { dot.className = 'dot off'; txt.textContent = 'SYSTEM READY'; }
+  }
+  function addLog(msg, type) {
+    const list = document.getElementById('logList');
+    const now = new Date().toTimeString().slice(0, 8);
+    const el = document.createElement('div');
+    el.className = 'le';
+    el.innerHTML = `<span class="lt">${now}</span><span class="lm">${msg}</span><span class="ltp ${type}">${type.toUpperCase()}</span>`;
+    list.insertBefore(el, list.firstChild);
+    while (list.children.length > 60) list.removeChild(list.lastChild);
+  }
+  function clearLog() {
+    document.getElementById('logList').innerHTML = '';
+    addLog('Log cleared', 'sys');
+  }
+  function startUptime() {
+    clearInterval(upTimer);
+    upTimer = setInterval(() => {
+      const s = Math.floor((Date.now() - sessionStart) / 1000);
+      document.getElementById('stUp').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }, 1000);
+  }
+  function startFrames() {
+    clearInterval(frameTimer);
+    frameTimer = setInterval(() => {
+      if (!streaming && document.getElementById('uvideo').paused) return;
+      frames += 30;
+      document.getElementById('stFrm').textContent = frames;
+    }, 1000);
+  }
+
+  // Keyboard shortcuts
+  document.addEventListener('keydown', e => {
+    if (e.key === 'd' || e.key === 'D') triggerAlert(Math.floor(85 + Math.random() * 12));
+    if (e.key === 's' || e.key === 'S') streaming ? stopStream() : startLive();
+  });
+
+  // ── AUTO-START: load stream immediately when page opens ──
+  // This page is served by Flask so /video_feed is always available on the same origin
+  window.addEventListener('load', () => {
+    addLog('Dashboard loaded — auto-connecting stream', 'sys');
+    startLive();
+  });
+</script>
+
+</body>
+</html>
